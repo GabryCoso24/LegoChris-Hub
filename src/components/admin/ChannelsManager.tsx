@@ -403,7 +403,7 @@ export default function ChannelsManager() {
             <div className="md:col-span-2">
               <label className={labelCls}>Descrizione</label>
               <textarea
-                className={`${inputCls} min-h-[90px] resize-y`}
+                className={`${inputCls} min-h-[90px] resize-y custom-scrollbar`}
                 value={form.description}
                 onChange={(e) => set("description", e.target.value)}
                 placeholder="Breve descrizione del canale"

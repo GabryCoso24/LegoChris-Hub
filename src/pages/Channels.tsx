@@ -875,38 +875,45 @@ export default function Channels() {
             </p>
           </div>
 
-          <div className="flex flex-wrap justify-center gap-8 md:gap-12">
-            {withSlugs.map(({ channel, slug }, index) => (
-              <div key={channel.id} className="channel-pop" style={{ animationDelay: `${550 + index * 130}ms` }}>
-                <div className="channel-float" style={{ animationDelay: `${-index * 1.3}s` }}>
-                  <button
-                    type="button"
-                    onClick={() => scrollTo(slug)}
-                    aria-label={`Vai al canale ${channel.name}`}
-                    className="group flex flex-col items-center gap-4 focus-visible:outline-none"
-                  >
-                    <div className="relative transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:scale-110 group-hover:-rotate-3 group-active:scale-95">
-                      {/* Onda che si espande */}
-                      <span className="absolute inset-0 rounded-full border-2 border-primary/60 opacity-0 group-hover:opacity-100 group-hover:channel-ripple pointer-events-none" />
-                      {/* Anello rotante */}
-                      <span className="absolute -inset-2 rounded-full channel-ring opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 pointer-events-none" />
-                      <ChannelAvatar
-                        channel={channel}
-                        className={cn(
-                          "w-28 h-28 md:w-40 md:h-40 lg:w-48 lg:h-48 border-2 group-hover:border-transparent group-hover:glow-orange transition-all duration-300",
-                          channel.live ? "border-red-600" : "border-border"
-                        )}
-                      />
-                      {channel.live && <LiveBadge className="absolute -bottom-2 left-1/2 -translate-x-1/2 z-10" />}
-                    </div>
-                    <span className="relative font-display font-semibold text-base md:text-xl group-hover:text-primary transition-colors">
-                      {channel.name}
-                      <span className="absolute left-1/2 -bottom-1 h-0.5 w-0 -translate-x-1/2 bg-primary rounded-full transition-all duration-300 group-hover:w-full" />
-                    </span>
-                  </button>
+          <div className="grid grid-cols-2 justify-items-center gap-x-6 gap-y-8 max-w-sm mx-auto md:max-w-none md:flex md:flex-wrap md:justify-center md:gap-12">
+            {withSlugs.map(({ channel, slug }, index) => {
+              const isOddLast = withSlugs.length % 2 === 1 && index === withSlugs.length - 1;
+              return (
+                <div
+                  key={channel.id}
+                  className={cn("channel-pop", isOddLast && "col-span-2")}
+                  style={{ animationDelay: `${550 + index * 130}ms` }}
+                >
+                  <div className="channel-float" style={{ animationDelay: `${-index * 1.3}s` }}>
+                    <button
+                      type="button"
+                      onClick={() => scrollTo(slug)}
+                      aria-label={`Vai al canale ${channel.name}`}
+                      className="group flex flex-col items-center text-center gap-3 md:gap-4 focus-visible:outline-none"
+                    >
+                      <div className="relative transition-transform duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:scale-110 group-hover:-rotate-3 group-active:scale-95">
+                        {/* Onda che si espande */}
+                        <span className="absolute inset-0 rounded-full border-2 border-primary/60 opacity-0 group-hover:opacity-100 group-hover:channel-ripple pointer-events-none" />
+                        {/* Anello rotante */}
+                        <span className="absolute -inset-2 rounded-full channel-ring opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 pointer-events-none" />
+                        <ChannelAvatar
+                          channel={channel}
+                          className={cn(
+                            "w-28 h-28 md:w-40 md:h-40 lg:w-48 lg:h-48 border-2 group-hover:border-transparent group-hover:glow-orange transition-all duration-300",
+                            channel.live ? "border-red-600" : "border-border"
+                          )}
+                        />
+                        {channel.live && <LiveBadge className="absolute -bottom-2 left-1/2 -translate-x-1/2 z-10" />}
+                      </div>
+                      <span className="relative font-display font-semibold text-base md:text-xl group-hover:text-primary transition-colors">
+                        {channel.name}
+                        <span className="absolute left-1/2 -bottom-1 h-0.5 w-0 -translate-x-1/2 bg-primary rounded-full transition-all duration-300 group-hover:w-full" />
+                      </span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {!loading && withSlugs.length === 0 && (
