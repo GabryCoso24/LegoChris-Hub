@@ -6,6 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { OptimizedImage } from "@/components/ui/OptimizedImage";
+import RecentVideosAutoPanel from "@/components/admin/RecentVideosAutoPanel";
 import { format, formatDistanceToNow } from "date-fns";
 import { it as itLocale } from "date-fns/locale";
 import {
@@ -74,7 +75,8 @@ export default function VideosManager() {
   useEffect(() => {
     const load = async () => {
       try {
-        const res = await fetch(API_ENDPOINTS.videos);
+        // ?manual=1: l'admin gestisce sempre la lista manuale, anche con i video automatici attivi
+        const res = await fetch(`${API_ENDPOINTS.videos}?manual=1`);
         const data = await res.json();
         setItems(data || []);
       } catch (e) {
@@ -273,6 +275,8 @@ export default function VideosManager() {
 
   return (
     <div className="space-y-6">
+      <RecentVideosAutoPanel />
+
       <div className="flex items-center justify-end">
         {!isReordering && items.length > 0 && !editingId && (
           <button

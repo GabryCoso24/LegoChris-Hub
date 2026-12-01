@@ -6,7 +6,7 @@ import { ScrollReveal } from "@/components/effects/ScrollReveal";
 
 export function HeroSection() {
   return (
-    <section className="relative min-h-screen flex items-center justify-center pt-20 pb-20 md:pb-0 overflow-hidden">
+    <section className="relative min-h-screen flex items-center justify-center pt-20 pb-20 md:pb-0">
       {/* Background Effects */}
       <GlowOrb size="xl" className="top-1/4 left-1/4 -translate-x-1/2 -translate-y-1/2" />
       <GlowOrb size="lg" color="amber" className="bottom-1/4 right-1/4 translate-x-1/2 translate-y-1/2" />

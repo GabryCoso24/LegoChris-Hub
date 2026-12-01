@@ -12,6 +12,7 @@ const TikTokIcon = () => (
 const footerLinks = {
   explore: [
     { label: "Home", href: "/" },
+    { label: "Canali", href: "/canali" },
     { label: "Video", href: "/videos" },
     { label: "Shop", href: "/shop" },
     { label: "Discord", href: "/discord" },

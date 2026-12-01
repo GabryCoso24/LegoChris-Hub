@@ -13,6 +13,7 @@ import { OptimizedImage } from "@/components/ui/OptimizedImage";
 
 const navItems = [
   { label: "Home", href: "/" },
+  { label: "Canali", href: "/canali" },
   { label: "Video", href: "/videos" },
   { label: "Schedule", href: "/schedule" },
   { label: "Shop", href: "/shop" },

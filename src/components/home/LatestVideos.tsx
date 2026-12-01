@@ -3,13 +3,14 @@ import { Play, ArrowRight, Clock, Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollReveal } from "@/components/effects/ScrollReveal";
 import { OptimizedImage } from "@/components/ui/OptimizedImage";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useLiveUpdates } from "@/hooks/use-live-updates";
 import { API_ENDPOINTS, API_URL } from "@/lib/api";
 import { formatDistanceToNow } from "date-fns";
 import { it } from "date-fns/locale";
 
 type Video = {
-  id: number;
+  id: number | string;
   title: string;
   thumbnail: string | null;
   duration: string;
@@ -23,28 +24,32 @@ export function LatestVideos() {
   const [videos, setVideos] = useState<Video[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const loadVideos = async () => {
-      try {
-        const res = await fetch(API_ENDPOINTS.videos);
-        const data = await res.json();
-        // Ordina per display_order e prendi i primi 3
-        const ordered = (data || []).sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
-        setVideos(ordered.slice(0, 3));
-      } catch (e) {
-        console.warn("Could not load videos", e);
-        setVideos([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    loadVideos();
+  const loadVideos = useCallback(async () => {
+    try {
+      const res = await fetch(API_ENDPOINTS.videos);
+      const data = await res.json();
+      // Ordina per display_order e prendi i primi 3
+      const ordered = (data || []).sort((a: Video, b: Video) => (a.display_order || 0) - (b.display_order || 0));
+      setVideos(ordered.slice(0, 3));
+    } catch (e) {
+      // in caso di errore durante un aggiornamento live tengo i video già mostrati
+      console.warn("Could not load videos", e);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadVideos();
+  }, [loadVideos]);
+
+  // Con i video automatici da YouTube la sezione si aggiorna da sola
+  useLiveUpdates("videos", loadVideos);
 
   if (loading) {
     return (
       <section className="py-0 relative">
-        <div className="absolute inset-0 radial-glow opacity-30" />
+        <div className="absolute inset-0 radial-glow-soft opacity-30 pointer-events-none" />
         <div className="container mx-auto px-4 py-16 relative">
           <div className="text-center py-12 text-foreground/50">
             <p>Caricamento video...</p>
@@ -60,7 +65,7 @@ export function LatestVideos() {
 
   return (
     <section className="py-0 relative">
-      <div className="absolute inset-0 radial-glow opacity-30" />
+      <div className="absolute inset-0 radial-glow-soft opacity-30 pointer-events-none" />
       
       <div className="container mx-auto px-4 py-16 relative">
         <ScrollReveal>
@@ -112,10 +117,10 @@ export function LatestVideos() {
                       </div>
                       
                       {/* Duration badge */}
-                      <div className="absolute bottom-3 right-3 px-2 py-1 rounded bg-background/80 backdrop-blur-sm text-sm font-medium flex items-center gap-1">
+                      {video.duration && <div className="absolute bottom-3 right-3 px-2 py-1 rounded bg-background/80 backdrop-blur-sm text-sm font-medium flex items-center gap-1">
                         <Clock className="h-3 w-3" />
                         {video.duration}
-                      </div>
+                      </div>}
                     </div>
                     
                     {/* Info */}
@@ -168,10 +173,10 @@ export function LatestVideos() {
                       </div>
                       
                       {/* Duration badge */}
-                      <div className="absolute bottom-3 right-3 px-2 py-1 rounded bg-background/80 backdrop-blur-sm text-sm font-medium flex items-center gap-1">
+                      {video.duration && <div className="absolute bottom-3 right-3 px-2 py-1 rounded bg-background/80 backdrop-blur-sm text-sm font-medium flex items-center gap-1">
                         <Clock className="h-3 w-3" />
                         {video.duration}
-                      </div>
+                      </div>}
                     </div>
                     
                     {/* Info */}

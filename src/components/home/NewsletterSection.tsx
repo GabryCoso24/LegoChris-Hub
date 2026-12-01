@@ -39,7 +39,7 @@ export function NewsletterSection() {
   };
 
   return (
-    <section className="py-0 relative overflow-hidden">
+    <section className="py-0 relative">
       <GlowOrb size="lg" className="left-0 top-1/2 -translate-x-1/2 -translate-y-1/2" />
       <GlowOrb size="md" color="amber" className="right-0 bottom-0 translate-x-1/2 translate-y-1/2" />
       

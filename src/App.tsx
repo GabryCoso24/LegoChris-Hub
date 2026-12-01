@@ -8,6 +8,7 @@ import { CartProvider } from "@/contexts/CartContext";
 import { useEffect } from "react";
 import Index from "./pages/Index";
 import Videos from "./pages/Videos";
+import Channels from "./pages/Channels";
 import Shop from "./pages/Shop";
 import ProductDetail from "./pages/ProductDetail";
 import Cart from "./pages/Cart";
@@ -103,6 +104,8 @@ const App = () => (
           <CartProvider>
             <Routes>
               <Route path="/" element={<Index />} />
+              <Route path="/canali" element={<Channels />} />
+              <Route path="/channels" element={<Channels />} />
               <Route path="/videos" element={<Videos />} />
               <Route path="/shop" element={<Shop />} />
               <Route path="/product/:id" element={<ProductDetail />} />

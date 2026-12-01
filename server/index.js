@@ -234,6 +234,7 @@ db.data ||= {
 db.data.bot_modules ||= {};
 db.data.bot_builder_flows ||= [];
 db.data.bot_config ||= {};
+db.data.channels ||= [];
 
 if (db.data.team) {
   const oldLength = db.data.team.length;
@@ -2579,6 +2580,10 @@ app.put("/api/playlists/reorder", async (req, res) => {
 // Videos endpoints
 app.get("/api/videos", async (req, res) => {
   try {
+    if (req.query.manual !== "1") {
+      const autoVideos = await getAutoRecentVideos();
+      if (autoVideos) return res.json(autoVideos);
+    }
     await db.read();
     if (!db.data.videos) db.data.videos = [];
 
@@ -2677,6 +2682,586 @@ app.put("/api/videos/reorder", async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// ─────────────────────────────────────────────────────────────
+// YouTube automatico: pagina "Canali" + "Video Recenti"
+// I video vengono letti dal feed RSS pubblico di YouTube (nessuna API key).
+// Un controllo in background gira ogni YT_POLL_SECONDS e, quando trova un video nuovo,
+// avvisa in tempo reale le pagine aperte tramite SSE (/api/live/stream).
+// ─────────────────────────────────────────────────────────────
+const YT_POLL_MS = Math.max(30, Number(process.env.YT_POLL_SECONDS || 60)) * 1000;
+const RECENT_VIDEOS_COUNT = 3; // quanti video mostra la sezione "Video Recenti" in home
+const ytFeedCache = new Map(); // key -> { at, entries }
+const YT_FETCH_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+  "Accept-Language": "it-IT,it;q=0.9,en;q=0.8",
+  Cookie: "CONSENT=YES+cb; SOCS=CAI",
+};
+
+// ── Live updates (SSE) ──
+const liveSubscribers = new Set();
+function broadcastLive(event, data = {}) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify({ ...data, at: Date.now() })}\n\n`;
+  for (const res of liveSubscribers) {
+    try { res.write(payload); } catch (_) { liveSubscribers.delete(res); }
+  }
+}
+
+app.get("/api/live/stream", (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no"); // evita il buffering di nginx
+  res.flushHeaders?.();
+  res.write(`retry: 5000\nevent: ready\ndata: {}\n\n`);
+  liveSubscribers.add(res);
+  const heartbeat = setInterval(() => res.write(`event: ping\ndata: ${Date.now()}\n\n`), 25000);
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    liveSubscribers.delete(res);
+  });
+});
+
+// ── Helpers YouTube ──
+function extractYoutubeVideoId(url) {
+  if (!url || typeof url !== "string") return null;
+  const trimmed = url.trim();
+  if (/^[\w-]{11}$/.test(trimmed)) return trimmed;
+  const m = trimmed.match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/)([\w-]{11})/);
+  return m ? m[1] : null;
+}
+
+function decodeXmlEntities(str = "") {
+  return str
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+async function fetchWithTimeout(url, ms = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { headers: YT_FETCH_HEADERS, signal: controller.signal, redirect: "follow" });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Ricava l'ID canale (UC...) da: ID diretto, URL /channel/UC..., @handle, URL /@handle, /c/, /user/
+async function resolveYoutubeChannelId(input) {
+  if (!input || typeof input !== "string") return null;
+  const value = input.trim();
+  if (/^UC[\w-]{22}$/.test(value)) return value;
+  const direct = value.match(/\/channel\/(UC[\w-]{22})/);
+  if (direct) return direct[1];
+
+  let url = value;
+  if (value.startsWith("@")) url = `https://www.youtube.com/${value}`;
+  else if (!/^https?:\/\//i.test(value)) url = `https://www.youtube.com/@${value.replace(/^\/+/, "")}`;
+
+  const res = await fetchWithTimeout(url);
+  if (!res.ok) return null;
+  const html = await res.text();
+  const patterns = [
+    /<link rel="canonical" href="https:\/\/www\.youtube\.com\/channel\/(UC[\w-]{22})"/,
+    /<meta itemprop="(?:channelId|identifier)" content="(UC[\w-]{22})"/,
+    /"externalId":"(UC[\w-]{22})"/,
+    /"browseId":"(UC[\w-]{22})"/,
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+async function fetchFeed(feedUrl) {
+  const res = await fetchWithTimeout(feedUrl);
+  if (!res.ok) return null;
+  const xml = await res.text();
+  const entries = [];
+  for (const match of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+    const block = match[1];
+    const videoId = block.match(/<yt:videoId>([\w-]{11})<\/yt:videoId>/)?.[1];
+    if (!videoId) continue;
+    const views = block.match(/<media:statistics views="(\d+)"/)?.[1];
+    entries.push({
+      video_id: videoId,
+      title: decodeXmlEntities(block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || ""),
+      published: block.match(/<published>([^<]+)<\/published>/)?.[1] || null,
+      thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      views: views ? Number(views) : null,
+      source: "auto",
+    });
+  }
+  return entries.length ? entries : null;
+}
+
+// Ultimi video di un canale (max 15, limite del feed). "UULF" + id = solo video lunghi (no Shorts/live)
+async function fetchChannelEntries(channelId, excludeShorts = true) {
+  if (excludeShorts) {
+    try {
+      const longOnly = await fetchFeed(`https://www.youtube.com/feeds/videos.xml?playlist_id=UULF${channelId.slice(2)}`);
+      if (longOnly) return longOnly;
+    } catch (_) { /* fallback al feed completo */ }
+  }
+  return fetchFeed(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`);
+}
+
+// Con cache: il poller tiene la cache sempre fresca, quindi le richieste delle pagine non aspettano YouTube
+async function getChannelEntries(channelId, excludeShorts, { force = false } = {}) {
+  const key = `${channelId}:${excludeShorts ? 1 : 0}`;
+  const cached = ytFeedCache.get(key);
+  if (!force && cached && Date.now() - cached.at < YT_POLL_MS + 30000) return cached.entries;
+  try {
+    const entries = await fetchChannelEntries(channelId, excludeShorts);
+    if (entries) {
+      ytFeedCache.set(key, { at: Date.now(), entries });
+      return entries;
+    }
+  } catch (err) {
+    console.warn(`[youtube] Feed non raggiungibile per ${channelId}:`, err.message);
+  }
+  if (cached) return cached.entries;
+  return null;
+}
+
+async function fetchLatestYoutubeVideo(channelId, excludeShorts = true) {
+  const entries = await fetchChannelEntries(channelId, excludeShorts);
+  return entries?.[0] || null;
+}
+
+// ── Canali ──
+// Video da mostrare: override manuale > feed automatico > ultimo video noto
+async function getChannelVideo(channel, opts = {}) {
+  if (channel.platform === "twitch") return null;
+  const manualId = extractYoutubeVideoId(channel.manual_video_url);
+  if (manualId) {
+    return {
+      video_id: manualId,
+      title: channel.manual_video_title || "",
+      published: null,
+      thumbnail: `https://i.ytimg.com/vi/${manualId}/hqdefault.jpg`,
+      source: "manual",
+    };
+  }
+  if (!channel.channel_id) return channel.latest_video || null;
+  const entries = await getChannelEntries(channel.channel_id, channel.exclude_shorts !== false, opts);
+  return entries?.[0] || channel.latest_video || null;
+}
+
+function sanitizeChannelInput(body = {}) {
+  const out = {};
+  const strFields = ["name", "description", "youtube_url", "twitch_url", "channel_id", "icon", "manual_video_url", "manual_video_title"];
+  strFields.forEach((f) => {
+    if (body[f] !== undefined) out[f] = body[f] === null ? null : String(body[f]).trim();
+  });
+  if (body.exclude_shorts !== undefined) out.exclude_shorts = Boolean(body.exclude_shorts);
+  if (body.visible !== undefined) out.visible = Boolean(body.visible);
+  if (body.platform !== undefined) out.platform = normalizePlatform(body.platform);
+  return out;
+}
+
+// "youtube" | "twitch" | "both" (ibrido: ultimo video YouTube + diretta Twitch)
+function normalizePlatform(value) {
+  return value === "twitch" || value === "both" ? value : "youtube";
+}
+
+function hasTwitch(channel) {
+  return channel.platform === "twitch" || channel.platform === "both";
+}
+
+// ── Twitch ──
+// Lo stato "in diretta" usa l'API ufficiale (Helix): serve un'app su dev.twitch.tv e nel .env
+// TWITCH_CLIENT_ID e TWITCH_CLIENT_SECRET. Senza credenziali il player funziona lo stesso, manca solo il badge LIVE.
+const TWITCH_CLIENT_ID = process.env.TWITCH_CLIENT_ID?.trim();
+const TWITCH_CLIENT_SECRET = process.env.TWITCH_CLIENT_SECRET?.trim();
+const twitchLiveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET);
+const twitchLive = new Map(); // login -> { title, game, viewers, started_at, thumbnail } | null
+let twitchToken = null; // { token, expiresAt }
+
+function parseTwitchLogin(input) {
+  if (!input || typeof input !== "string") return null;
+  const value = input.trim();
+  const m = value.match(/twitch\.tv\/([a-zA-Z0-9_]{3,25})/i);
+  const login = m ? m[1] : value.replace(/^@/, "");
+  return /^[a-zA-Z0-9_]{3,25}$/.test(login) ? login.toLowerCase() : null;
+}
+
+async function getTwitchToken() {
+  if (!twitchLiveEnabled) return null;
+  if (twitchToken && twitchToken.expiresAt > Date.now() + 60000) return twitchToken.token;
+  const res = await fetch("https://id.twitch.tv/oauth2/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: TWITCH_CLIENT_ID, client_secret: TWITCH_CLIENT_SECRET, grant_type: "client_credentials" }),
+  });
+  if (!res.ok) throw new Error(`token Twitch non valido (${res.status}): controlla TWITCH_CLIENT_ID/SECRET`);
+  const data = await res.json();
+  twitchToken = { token: data.access_token, expiresAt: Date.now() + (data.expires_in || 3600) * 1000 };
+  return twitchToken.token;
+}
+
+async function fetchTwitchStreams(logins) {
+  const token = await getTwitchToken();
+  if (!token || !logins.length) return null;
+  const qs = logins.slice(0, 100).map((l) => `user_login=${encodeURIComponent(l)}`).join("&");
+  const res = await fetch(`https://api.twitch.tv/helix/streams?${qs}`, {
+    headers: { "Client-Id": TWITCH_CLIENT_ID, Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) twitchToken = null; // token scaduto: verrà rigenerato al prossimo giro
+  if (!res.ok) throw new Error(`streams Twitch ${res.status}`);
+  const { data } = await res.json();
+  const minute = Math.floor(Date.now() / 60000);
+  const result = new Map(logins.map((l) => [l, null]));
+  for (const s of data || []) {
+    result.set(String(s.user_login).toLowerCase(), {
+      title: s.title || "",
+      game: s.game_name || "",
+      viewers: s.viewer_count ?? null,
+      started_at: s.started_at || null,
+      thumbnail: `${String(s.thumbnail_url).replace("{width}", "1280").replace("{height}", "720")}?t=${minute}`,
+    });
+  }
+  return result;
+}
+
+let twitchPollRunning = false;
+async function pollTwitchLive() {
+  if (!twitchLiveEnabled || twitchPollRunning) return;
+  twitchPollRunning = true;
+  try {
+    await db.read();
+    const logins = [...new Set((db.data.channels || [])
+      .filter(hasTwitch)
+      .map((c) => parseTwitchLogin(c.twitch_url))
+      .filter(Boolean))];
+    if (!logins.length) return;
+    const result = await fetchTwitchStreams(logins);
+    if (!result) return;
+    // notifico le pagine solo se cambia qualcosa di visibile (on/off, titolo, gioco), non per gli spettatori
+    const sig = (v) => (v ? `1:${v.title}:${v.game}` : "0");
+    let changed = false;
+    for (const [login, info] of result) {
+      if (sig(twitchLive.get(login)) !== sig(info)) changed = true;
+      twitchLive.set(login, info);
+    }
+    if (changed) broadcastLive("channels");
+  } catch (err) {
+    console.warn("[twitch] Errore nel controllo live:", err.message);
+  } finally {
+    twitchPollRunning = false;
+  }
+}
+
+function serializeChannel(c, video) {
+  const platform = normalizePlatform(c.platform);
+  const out = { ...convertImageUrls(c, ["icon"]), platform, visible: c.visible !== false, video: platform === "twitch" ? null : video ?? null };
+  if (hasTwitch(c)) {
+    const login = parseTwitchLogin(c.twitch_url);
+    out.twitch_login = login;
+    out.live = login ? twitchLive.get(login) || null : null;
+    out.live_detection = twitchLiveEnabled;
+  }
+  return out;
+}
+
+async function ensureChannelId(channel, sourceField = "youtube_url") {
+  if (channel.platform === "twitch") return channel;
+  if (channel.channel_id && /^UC[\w-]{22}$/.test(channel.channel_id)) return channel;
+  const source = channel.channel_id || channel[sourceField];
+  if (!source) return channel;
+  try {
+    const resolved = await resolveYoutubeChannelId(source);
+    if (resolved) channel.channel_id = resolved;
+  } catch (err) {
+    console.warn("[youtube] Impossibile ricavare l'ID canale:", err.message);
+  }
+  return channel;
+}
+
+async function buildChannelsResponse({ includeHidden = false } = {}) {
+  await db.read();
+  if (!db.data.channels) db.data.channels = [];
+  const sorted = [...db.data.channels]
+    .filter((c) => includeHidden || c.visible !== false)
+    .sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
+  const videos = await Promise.all(sorted.map((c) => getChannelVideo(c).catch(() => c.latest_video || null)));
+  return sorted.map((c, i) => serializeChannel(c, videos[i]));
+}
+
+// ?all=1 (admin) include anche i canali nascosti
+app.get("/api/channels", async (req, res) => {
+  try {
+    res.json(await buildChannelsResponse({ includeHidden: req.query.all === "1" }));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/channels/resolve", async (req, res) => {
+  try {
+    const channelId = await resolveYoutubeChannelId(req.body?.url);
+    if (!channelId) return res.status(404).json({ error: "Canale non trovato. Controlla il link o inserisci l'ID (UC...) a mano." });
+    const entries = await getChannelEntries(channelId, req.body?.exclude_shorts !== false, { force: true });
+    res.json({ channel_id: channelId, video: entries?.[0] || null, videos: entries || [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/channels", async (req, res) => {
+  try {
+    await db.read();
+    if (!db.data.channels) db.data.channels = [];
+    const input = sanitizeChannelInput(req.body);
+    if (!input.name) return res.status(400).json({ error: "Il nome è obbligatorio" });
+    const channel = await ensureChannelId({
+      id: Date.now(),
+      name: input.name,
+      description: input.description || "",
+      platform: input.platform || "youtube",
+      youtube_url: input.youtube_url || "",
+      twitch_url: input.twitch_url || "",
+      channel_id: input.channel_id || "",
+      icon: input.icon || null,
+      manual_video_url: input.manual_video_url || "",
+      manual_video_title: input.manual_video_title || "",
+      exclude_shorts: input.exclude_shorts !== false,
+      visible: input.visible !== false,
+      latest_video: null,
+      created_at: new Date().toISOString(),
+    });
+    const video = await getChannelVideo(channel, { force: true });
+    if (video?.source === "auto") channel.latest_video = video;
+    await db.read();
+    const maxOrder = db.data.channels.length > 0 ? Math.max(...db.data.channels.map((c) => c.display_order || 0)) : 0;
+    channel.display_order = maxOrder + 1;
+    db.data.channels.push(channel);
+    await db.write();
+    if (hasTwitch(channel)) await pollTwitchLive();
+    broadcastLive("channels");
+    res.json(serializeChannel(channel, video));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put("/api/channels/reorder", async (req, res) => {
+  try {
+    await db.read();
+    const { items } = req.body;
+    if (!Array.isArray(items)) return res.status(400).json({ error: "Invalid payload" });
+    items.forEach(({ id, display_order }) => {
+      const ch = (db.data.channels || []).find((c) => c.id === id);
+      if (ch) ch.display_order = display_order;
+    });
+    await db.write();
+    broadcastLive("channels");
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put("/api/channels/:id(\\d+)", async (req, res) => {
+  try {
+    await db.read();
+    const id = parseInt(req.params.id);
+    const prev = (db.data.channels || []).find((c) => c.id === id);
+    if (!prev) return res.status(404).json({ error: "Canale non trovato" });
+    const input = sanitizeChannelInput(req.body);
+    const next = { ...prev, ...input, id };
+    // Se cambia il link del canale e l'ID non è stato cambiato a mano, lo ricavo di nuovo
+    if (input.youtube_url !== undefined && input.youtube_url !== prev.youtube_url && input.channel_id === prev.channel_id) {
+      next.channel_id = "";
+      next.latest_video = null;
+    }
+    await ensureChannelId(next);
+    const video = await getChannelVideo(next, { force: true });
+    if (video?.source === "auto") next.latest_video = video;
+    await db.read();
+    const index = (db.data.channels || []).findIndex((c) => c.id === id);
+    if (index === -1) return res.status(404).json({ error: "Canale non trovato" });
+    db.data.channels[index] = { ...next, display_order: db.data.channels[index].display_order };
+    await db.write();
+    if (hasTwitch(next) && (next.twitch_url !== prev.twitch_url || next.platform !== prev.platform)) await pollTwitchLive();
+    broadcastLive("channels");
+    res.json(serializeChannel(db.data.channels[index], video));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/channels/:id(\\d+)/refresh", async (req, res) => {
+  try {
+    await db.read();
+    const id = parseInt(req.params.id);
+    const channel = (db.data.channels || []).find((c) => c.id === id);
+    if (!channel) return res.status(404).json({ error: "Canale non trovato" });
+    await ensureChannelId(channel);
+    const video = await getChannelVideo(channel, { force: true });
+    if (video?.source === "auto") channel.latest_video = video;
+    await db.write();
+    if (hasTwitch(channel)) await pollTwitchLive();
+    broadcastLive("channels");
+    res.json(serializeChannel(channel, video));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete("/api/channels/:id(\\d+)", async (req, res) => {
+  try {
+    await db.read();
+    const id = parseInt(req.params.id);
+    db.data.channels = (db.data.channels || []).filter((c) => c.id !== id);
+    await db.write();
+    broadcastLive("channels");
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Video Recenti automatici ──
+const defaultVideosSettings = { auto: false, youtube_url: "", channel_id: "", exclude_shorts: true };
+
+function formatViews(n) {
+  if (n === null || n === undefined) return "";
+  return Number(n).toLocaleString("it-IT");
+}
+
+function entryToRecentVideo(entry, index) {
+  return {
+    id: `yt-${entry.video_id}`,
+    video_id: entry.video_id,
+    title: entry.title,
+    thumbnail: entry.thumbnail,
+    duration: "",
+    views: formatViews(entry.views),
+    date: entry.published || "",
+    video_link: `https://www.youtube.com/watch?v=${entry.video_id}`,
+    display_order: index + 1,
+    source: "auto",
+  };
+}
+
+// Restituisce i video automatici se la modalità è attiva, altrimenti null
+async function getAutoRecentVideos(opts = {}) {
+  await db.read();
+  const settings = { ...defaultVideosSettings, ...(db.data.videos_settings || {}) };
+  if (!settings.auto || !settings.channel_id) return null;
+  const entries = await getChannelEntries(settings.channel_id, settings.exclude_shorts !== false, opts);
+  const list = entries || settings.last_entries || [];
+  return list.slice(0, RECENT_VIDEOS_COUNT).map(entryToRecentVideo);
+}
+
+app.get("/api/videos/settings", async (req, res) => {
+  try {
+    await db.read();
+    const settings = { ...defaultVideosSettings, ...(db.data.videos_settings || {}) };
+    const { last_entries, ...publicSettings } = settings;
+    res.json({ ...publicSettings, count: RECENT_VIDEOS_COUNT, preview: (await getAutoRecentVideos()) || [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put("/api/videos/settings", async (req, res) => {
+  try {
+    await db.read();
+    const prev = { ...defaultVideosSettings, ...(db.data.videos_settings || {}) };
+    const next = {
+      ...prev,
+      auto: req.body.auto !== undefined ? Boolean(req.body.auto) : prev.auto,
+      youtube_url: req.body.youtube_url !== undefined ? String(req.body.youtube_url || "").trim() : prev.youtube_url,
+      channel_id: req.body.channel_id !== undefined ? String(req.body.channel_id || "").trim() : prev.channel_id,
+      exclude_shorts: req.body.exclude_shorts !== undefined ? Boolean(req.body.exclude_shorts) : prev.exclude_shorts,
+    };
+    if (next.youtube_url !== prev.youtube_url && next.channel_id === prev.channel_id) next.channel_id = "";
+    await ensureChannelId(next);
+    if (next.auto && !next.channel_id) {
+      return res.status(400).json({ error: "Canale non trovato: controlla il link YouTube." });
+    }
+    if (next.channel_id) {
+      const entries = await getChannelEntries(next.channel_id, next.exclude_shorts, { force: true });
+      if (entries) next.last_entries = entries.slice(0, RECENT_VIDEOS_COUNT);
+    }
+    await db.read();
+    db.data.videos_settings = next;
+    await db.write();
+    broadcastLive("videos");
+    const { last_entries, ...publicSettings } = next;
+    res.json({ ...publicSettings, count: RECENT_VIDEOS_COUNT, preview: (await getAutoRecentVideos()) || [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Controllo periodico dei feed ──
+let ytPollRunning = false;
+async function pollYoutubeFeeds() {
+  if (ytPollRunning) return;
+  ytPollRunning = true;
+  try {
+    // 1) leggo cosa controllare e scarico i feed in parallelo
+    await db.read();
+    const toCheck = (db.data.channels || [])
+      .filter((c) => c.platform !== "twitch" && c.channel_id && !extractYoutubeVideoId(c.manual_video_url))
+      .map((c) => ({ id: c.id, channel_id: c.channel_id, exclude_shorts: c.exclude_shorts !== false }));
+    const vsSnap = db.data.videos_settings?.auto && db.data.videos_settings.channel_id
+      ? { channel_id: db.data.videos_settings.channel_id, exclude_shorts: db.data.videos_settings.exclude_shorts !== false }
+      : null;
+
+    const [channelResults, vsEntries] = await Promise.all([
+      Promise.all(toCheck.map((c) => getChannelEntries(c.channel_id, c.exclude_shorts, { force: true }).catch(() => null))),
+      vsSnap ? getChannelEntries(vsSnap.channel_id, vsSnap.exclude_shorts, { force: true }).catch(() => null) : null,
+    ]);
+
+    // 2) rileggo il db DOPO le richieste di rete (nel frattempo può essere cambiato) e applico per id
+    await db.read();
+    let channelsChanged = false;
+    let videosChanged = false;
+
+    toCheck.forEach((snap, i) => {
+      const latest = channelResults[i]?.[0];
+      const channel = (db.data.channels || []).find((c) => c.id === snap.id);
+      if (!latest || !channel || channel.channel_id !== snap.channel_id) return;
+      if (channel.latest_video?.video_id !== latest.video_id || channel.latest_video?.title !== latest.title) {
+        channel.latest_video = latest;
+        channelsChanged = true;
+        console.log(`[youtube] Video aggiornato per "${channel.name}": ${latest.title}`);
+      }
+    });
+
+    const vs = db.data.videos_settings;
+    if (vsEntries && vs?.auto && vs.channel_id === vsSnap?.channel_id) {
+      const top = vsEntries.slice(0, RECENT_VIDEOS_COUNT);
+      const sig = (list) => (list || []).map((e) => `${e.video_id}:${e.title}`).join("|");
+      if (sig(top) !== sig(vs.last_entries)) {
+        vs.last_entries = top;
+        videosChanged = true;
+      }
+    }
+
+    if (channelsChanged || videosChanged) await db.write();
+    if (channelsChanged) broadcastLive("channels");
+    if (videosChanged) broadcastLive("videos");
+  } catch (err) {
+    console.warn("[youtube] Errore nel controllo periodico:", err.message);
+  } finally {
+    ytPollRunning = false;
+  }
+}
+
+setTimeout(pollYoutubeFeeds, 5000);
+setInterval(pollYoutubeFeeds, YT_POLL_MS);
+setTimeout(pollTwitchLive, 3000);
+setInterval(pollTwitchLive, YT_POLL_MS);
 
 // Newsletter endpoints
 app.get("/api/newsletter", async (req, res) => {

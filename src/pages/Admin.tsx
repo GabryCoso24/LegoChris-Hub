@@ -6,6 +6,7 @@ import TeamManager from "@/components/admin/TeamManager";
 import ShopManager from "@/components/admin/ShopManager";
 import PlaylistManager from "@/components/admin/PlaylistManager";
 import VideosManager from "@/components/admin/VideosManager";
+import ChannelsManager from "@/components/admin/ChannelsManager";
 import EventsManager from "@/components/admin/EventsManager";
 import ScheduleManager from "@/components/admin/ScheduleManager";
 import OrdersManager from "@/components/admin/OrdersManager";
@@ -20,6 +21,7 @@ const tabs = [
   { key: "team", label: "Team" },
   { key: "events", label: "Eventi" },
   { key: "schedule", label: "Schedule" },
+  { key: "channels", label: "Canali" },
   { key: "playlists", label: "Playlists" },
   { key: "videos", label: "Video Recenti" },
   { key: "discord-bot", label: "Discord Bot" },
@@ -155,6 +157,7 @@ export default function Admin() {
           {active === "events" && <EventsManager />}
           {active === "schedule" && <ScheduleManager />}
           {active === "shop" && <ShopManager />}
+          {active === "channels" && <ChannelsManager />}
           {active === "playlists" && <PlaylistManager />}
           {active === "videos" && <VideosManager />}
           {active === "discord-bot" && <DiscordBotManager />}

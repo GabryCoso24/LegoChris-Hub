@@ -26,7 +26,7 @@ const features = [
 
 export function FeaturesSection() {
   return (
-    <section className="py-0 relative overflow-hidden -mt-20">
+    <section className="py-0 relative -mt-20">
       <div className="container mx-auto px-4 py-16">
         <ScrollReveal>
           <div className="text-center mb-16">
