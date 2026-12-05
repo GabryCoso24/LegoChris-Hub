@@ -3,8 +3,10 @@ import { Layout } from "@/components/layout/Layout";
 import { ParticleBackground } from "@/components/effects/ParticleBackground";
 import { ScrollReveal } from "@/components/effects/ScrollReveal";
 import { OptimizedImage } from "@/components/ui/OptimizedImage";
+import { MarkdownContent } from "@/components/ui/MarkdownContent";
 import { Users, UserCog, Calendar, MapPin, ExternalLink } from "lucide-react";
 import { API_ENDPOINTS, API_URL } from "@/lib/api";
+import { formatEventDateRange } from "@/lib/eventDate";
 
 type Member = {
   id: string;
@@ -21,6 +23,7 @@ type Event = {
   title: string;
   description: string | null;
   date: string;
+  end_date?: string | null;
   location: string | null;
   link: string | null;
   image?: string | null;
@@ -258,27 +261,19 @@ export default function Community() {
                       <div className="p-4">
                         <h3 className="font-semibold text-lg mb-2">{event.title}</h3>
                         <div className="flex items-center gap-2 text-sm text-foreground/60 mb-3">
-                          <Calendar className="w-4 h-4" />
-                          <span>
-                            {new Date(event.date).toLocaleDateString('it-IT', {
-                              day: 'numeric',
-                              month: 'long',
-                              year: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit'
-                            })}
-                          </span>
+                          <Calendar className="w-4 h-4 shrink-0" />
+                          <span>{formatEventDateRange(event.date, event.end_date)}</span>
                         </div>
                         {event.location && (
                           <div className="flex items-center gap-2 text-sm text-foreground/60 mb-3">
-                            <MapPin className="w-4 h-4" />
+                            <MapPin className="w-4 h-4 shrink-0" />
                             <span>{event.location}</span>
                           </div>
                         )}
                         {event.description && (
-                          <p className="text-sm text-foreground/70 mb-4 line-clamp-3">
-                            {event.description}
-                          </p>
+                          <div className="max-h-40 overflow-y-auto custom-scrollbar pr-1.5 mb-4">
+                            <MarkdownContent content={event.description} className="text-sm text-foreground/75" />
+                          </div>
                         )}
                         {event.link && (
                           <a

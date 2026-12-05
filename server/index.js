@@ -1299,13 +1299,14 @@ app.get("/api/events", async (req, res) => {
 app.post("/api/events", async (req, res) => {
   try {
     await db.read();
-    const { title, description, date, location, link, image } = req.body;
+    const { title, description, date, end_date, location, link, image } = req.body;
     const maxOrder = (db.data.events || []).length > 0 ? Math.max(...(db.data.events || []).map(e => e.display_order || 0)) : 0;
     const newEvent = {
       id: Date.now(),
       title,
       description: description || null,
       date,
+      end_date: end_date || null,
       location: location || null,
       link: link || null,
       image: image || null,
@@ -1396,13 +1397,14 @@ app.get("/api/events", async (req, res) => {
 app.post("/api/events", async (req, res) => {
   try {
     await db.read();
-    const { title, description, date, location, link, image } = req.body;
+    const { title, description, date, end_date, location, link, image } = req.body;
     const maxOrder = db.data.events.length > 0 ? Math.max(...db.data.events.map(e => e.display_order || 0)) : 0;
     const newEvent = {
       id: Date.now(),
       title,
       description: description || null,
       date,
+      end_date: end_date || null,
       location: location || null,
       link: link || null,
       image: image || null,
